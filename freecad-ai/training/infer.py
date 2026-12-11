@@ -1,10 +1,63 @@
-import argparse,torch
-from peft import AutoPeftModelForCausalLM
-from transformers import AutoTokenizer,BitsAndBytesConfig
-p=argparse.ArgumentParser(); p.add_argument('prompt'); p.add_argument('--adapter',default='models/freecad-lora'); p.add_argument('--max-new-tokens',type=int,default=2048); a=p.parse_args()
-dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-t=AutoTokenizer.from_pretrained(a.adapter)
-m=AutoPeftModelForCausalLM.from_pretrained(a.adapter,device_map={'':0},quantization_config=BitsAndBytesConfig(load_in_4bit=True,bnb_4bit_quant_type='nf4',bnb_4bit_compute_dtype=dtype),trust_remote_code=False)
-x=t.apply_chat_template([{'role':'user','content':a.prompt}],add_generation_prompt=True,tokenize=True,return_tensors='pt').to('cuda')
-with torch.inference_mode(): y=m.generate(x,max_new_tokens=a.max_new_tokens,do_sample=False,pad_token_id=t.eos_token_id)
-print(t.decode(y[0,x.shape[1]:],skip_special_tokens=True))
+"""Deterministic 4-bit inference for baseline or fine-tuned FreeCAD models."""
+import argparse
+import copy
+
+DEFAULT_MODEL = "Qwen/Qwen2.5-Coder-7B-Instruct"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("prompt")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--adapter", help="Path to a saved PEFT adapter")
+    source.add_argument("--base-model", nargs="?", const=DEFAULT_MODEL,
+                        help="Run the unmodified foundation model instead")
+    parser.add_argument("--max-new-tokens", type=int, default=2048)
+    args = parser.parse_args()
+    if args.max_new_tokens < 1:
+        parser.error("--max-new-tokens must be positive")
+
+    import torch
+    from peft import AutoPeftModelForCausalLM
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is required for this inference configuration")
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    quantization = BitsAndBytesConfig(load_in_4bit=True,
+                                      bnb_4bit_quant_type="nf4",
+                                      bnb_4bit_compute_dtype=dtype)
+    adapter = args.adapter or "models/freecad-lora"
+    model_id = args.base_model or adapter
+    loader = AutoModelForCausalLM if args.base_model else AutoPeftModelForCausalLM
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=False)
+    model = loader.from_pretrained(model_id, device_map={"": 0},
+                                   quantization_config=quantization,
+                                   trust_remote_code=False)
+    model.eval()
+    encoded = tokenizer.apply_chat_template(
+        [{"role": "user", "content": args.prompt}],
+        add_generation_prompt=True, tokenize=True,
+        return_dict=True, return_tensors="pt")
+    input_ids = encoded["input_ids"].to("cuda")
+    attention_mask = encoded.get("attention_mask")
+    if attention_mask is None:
+        # A single, unpadded prompt: every input token is significant.
+        attention_mask = torch.ones_like(input_ids)
+    attention_mask = attention_mask.to("cuda")
+    config = copy.deepcopy(model.generation_config)
+    config.do_sample = False
+    config.temperature = None
+    config.top_p = None
+    config.top_k = None
+    config.pad_token_id = (tokenizer.pad_token_id if tokenizer.pad_token_id is not None
+                           else tokenizer.eos_token_id)
+    config.max_new_tokens = args.max_new_tokens
+    with torch.inference_mode():
+        result = model.generate(input_ids=input_ids, attention_mask=attention_mask,
+                                generation_config=config)
+    print(tokenizer.decode(result[0, input_ids.shape[1]:], skip_special_tokens=True))
+
+
+if __name__ == "__main__":
+    main()
