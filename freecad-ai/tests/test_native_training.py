@@ -1,0 +1,72 @@
+"""Regression tests for native training example generation without FreeCAD."""
+import ast
+import importlib.util
+from pathlib import Path
+import random
+import unittest
+
+path=Path(__file__).resolve().parents[1]/"cad/native_training.py"
+spec=importlib.util.spec_from_file_location("native_training",path)
+lib=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lib)
+
+
+class NativeTrainingTests(unittest.TestCase):
+    def test_all_macros_parse(self):
+        rng=random.Random(42)
+        for family in lib.FAMILIES:
+            for _ in range(100):
+                p=lib.sample(rng,family)
+                code=lib.render(family,p)
+                ast.parse(code)
+                self.assertIn("import Part\n",code)
+                self.assertIn("import Sketcher\n",code)
+                self.assertIn("App.newDocument(",code)
+                self.assertIn('body.newObject("Sketcher::SketchObject"',code)
+                self.assertNotIn(".Support =",code)
+                self.assertNotIn("Gui.",code)
+                self.assertNotIn("LineSegment2D",code)
+
+    def test_sample_geometry(self):
+        rng=random.Random(0)
+        for family in lib.FAMILIES:
+            for _ in range(100):
+                p=lib.sample(rng,family)
+                self.assertGreater(p["height"],0)
+                if "inner" in p:
+                    self.assertLess(p["inner"],p["radius"])
+                if "depth" in p:
+                    self.assertLess(p["depth"],p["height"])
+
+    def test_design_hash_order_independent(self):
+        self.assertEqual(lib.key_for("rectangular_pad",{"height":4,"width":25}),
+                         lib.key_for("rectangular_pad",{"width":25,"height":4}))
+
+    def test_family_hash_distinct(self):
+        p={"radius":20,"inner":5,"height":10}
+        self.assertNotEqual(lib.key_for("annular_pad",p),
+                            lib.key_for("circular_blind_pocket",p))
+
+    def test_prompts_are_distinct(self):
+        rng=random.Random(42)
+        for family in lib.FAMILIES:
+            p=lib.sample(rng,family)
+            self.assertNotEqual(lib.instruction(family,p),lib.repair_prompt(family,p))
+            self.assertIn(lib.instruction(family,p),lib.repair_prompt(family,p))
+
+    def test_split_deterministic(self):
+        rng=random.Random(42)
+        keys=[lib.key_for("rectangular_pad",lib.sample(rng,"rectangular_pad"))
+              for _ in range(100)]
+        groups=[lib.split(key) for key in keys]
+        self.assertIn("eval",groups)
+        self.assertIn("train",groups)
+        self.assertEqual(groups,[lib.split(key) for key in keys])
+
+    def test_unknown_family(self):
+        with self.assertRaises(ValueError):
+            lib.render("mounting_plate_v1",{})
+
+
+if __name__=="__main__":
+    unittest.main()
