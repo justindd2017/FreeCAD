@@ -123,7 +123,7 @@ def sandbox_command(script, arguments, inputs=()):
     }
     for key,value in env.items():
         cmd += ["--setenv",key,value]
-    return cmd + ["--chdir", "/work", str(sys.executable), script, *arguments]
+    return cmd + ["--remount-ro", "/", "--chdir", "/work", str(sys.executable), script, *arguments]
 
 
 def run_sandbox(script, arguments, inputs=(), timeout=120):
@@ -263,7 +263,24 @@ def self_test(directory):
     report = validate_artifact(directory,artifact(run))
     if not report["pass"]:
         raise RuntimeError("Trusted reference failed independent validation")
-    return {"pass":True,"isolation":p,"reference":report}
+    # Exercise the actual candidate path, including a negative geometry control.
+    negative = directory/"negative.py"
+    negative.write_text(
+        "import FreeCAD as App\n"
+        "doc = App.newDocument('WrongPlate')\n"
+        "box = doc.addObject('Part::Box', 'Box')\n"
+        "box.Length = 80\nbox.Width = 40\nbox.Height = 5\n"
+        "doc.recompute()\n", encoding="utf-8")
+    wrong_dir = directory/"negative"
+    wrong_dir.mkdir()
+    run = run_sandbox("/runner.py",["_child","candidate"],
+                      [(runner,"/runner.py"),(negative,"/input/candidate.py")])
+    persist_logs(wrong_dir,"candidate",run)
+    rejected = validate_artifact(wrong_dir,artifact(run))
+    if rejected["pass"]:
+        raise RuntimeError("Independent validator accepted the negative control")
+    return {"pass":True,"isolation":p,"reference":report,
+            "negative_control_rejected":True}
 
 
 def evaluate(response, directory):
@@ -282,7 +299,10 @@ def evaluate(response, directory):
         except (ValueError,binascii.Error,zipfile.BadZipFile) as exc:
             return {"pass":False,"stage":"candidate","error":str(exc),
                     "exit_code":run["exit_code"],"timeout":run["timeout"]}
-        return {"stage":"geometry",**validate_artifact(directory,raw)}
+        try:
+            return {"stage":"geometry",**validate_artifact(directory,raw)}
+        except RuntimeError as exc:
+            return {"pass":None,"stage":"validator_error","error":str(exc)}
     except (SyntaxError,UnicodeError,ValueError) as exc:
         return {"pass":False,"stage":"extract","error":str(exc)}
 
