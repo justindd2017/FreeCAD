@@ -113,6 +113,13 @@ def sandbox_command(script, arguments, inputs=()):
     for path, destination in inputs:
         cmd += ["--ro-bind", str(Path(path).resolve()), destination]
     env = {
+        # FreeCAD Application.cpp uses getpwuid_r rather than HOME on Linux
+        # unless the portable paths are provided. The sandbox intentionally
+        # omits the host passwd database. These directories already exist.
+        "FREECAD_USER_HOME": "/work/home",
+        "FREECAD_USER_DATA": "/work/home",
+        "FREECAD_USER_TEMP": "/tmp",
+        "USER": "cad-sandbox", "LOGNAME": "cad-sandbox",
         "HOME": "/work/home", "TMPDIR": "/tmp", "XDG_CACHE_HOME": "/work/home",
         "XDG_CONFIG_HOME": "/work/home", "XDG_DATA_HOME": "/work/home",
         "PATH": str(prefix/"bin")+":/usr/bin:/bin",
@@ -203,6 +210,7 @@ def child(mode):
                   "no_wsl_interop":"WSL_INTEROP" not in os.environ,
                   "home":os.environ.get("HOME"),
                   "runtime_readonly":bool(os.statvfs(sys.prefix).f_flag & os.ST_RDONLY),
+                  "freecad_home":App.ConfigGet("UserHomePath"),
                   "version":App.Version()}
         print("PROBE_JSON:"+json.dumps(result))
         return
@@ -247,7 +255,14 @@ def self_test(directory):
     run = run_sandbox("/runner.py",["_child","probe"],common)
     persist_logs(directory,"probe",run)
     if run["exit_code"] != 0 or run["timeout"]:
-        raise RuntimeError("Sandbox/FreeCAD probe failed; see probe.stderr.txt. No fallback.")
+        # MainPy.cpp emits the original initialization exception to stdout
+        # before raising the generic Python ImportError on stderr.
+        raise RuntimeError(
+            f"Sandbox/FreeCAD probe failed (exit {run['exit_code']}, "
+            f"timeout={run['timeout']}). No fallback.\n"
+            f"stdout:\n{run['stdout'][-4000:]}\n"
+            f"stderr:\n{run['stderr'][-4000:]}\n"
+            f"Full logs: {directory}")
     lines = [s.removeprefix("PROBE_JSON:") for s in run["stdout"].splitlines()
              if s.startswith("PROBE_JSON:")]
     if len(lines)!=1:
@@ -256,7 +271,8 @@ def self_test(directory):
     if not (p["net"]!=os.readlink("/proc/self/ns/net")
             and p["pid"]!=os.readlink("/proc/self/ns/pid")
             and p["windows_hidden"] and p["no_wsl_interop"]
-            and p["home"]=="/work/home" and p["runtime_readonly"]):
+            and p["home"]=="/work/home" and p["runtime_readonly"]
+            and p["freecad_home"].rstrip("/") == "/work/home"):
         raise RuntimeError("Sandbox isolation checks failed")
     run = run_sandbox("/runner.py",["_child","reference"],common)
     persist_logs(directory,"reference",run)
