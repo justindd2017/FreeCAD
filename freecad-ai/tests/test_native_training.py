@@ -63,6 +63,39 @@ class NativeTrainingTests(unittest.TestCase):
         self.assertIn("train",groups)
         self.assertEqual(groups,[lib.split(key) for key in keys])
 
+    def test_pocket_curriculum_geometry_and_code(self):
+        import math
+        rng=random.Random(83)
+        for family in lib.POCKET_FAMILIES:
+            for _ in range(150):
+                p=lib.sample(rng,family)
+                centers=p["centers"]
+                r=p["hole_radius"]
+                for i,(x,y) in enumerate(centers):
+                    self.assertNotEqual(x,0)
+                    self.assertNotEqual(y,0)
+                    if family in lib.RECTANGULAR_FAMILIES:
+                        self.assertGreater(x-r,0)
+                        self.assertLess(x+r,p["length"])
+                        self.assertGreater(y-r,0)
+                        self.assertLess(y+r,p["width"])
+                    else:
+                        self.assertLess(math.hypot(x,y)+r,p["radius"])
+                    for u,v in centers[:i]:
+                        self.assertGreater(math.hypot(x-u,y-v),2*r)
+                code=lib.render(family,p)
+                self.assertIn("pocket.Type = 1",code)
+                self.assertIn('cut.setExpression("Placement.Base.z", "Pad.Length")',code)
+                self.assertIn("pocket.Profile = cut",code)
+                self.assertIn('Sketcher.Constraint("Diameter"',code)
+                self.assertEqual(len(centers),{"rectangular_offset_through":1,
+                    "rectangular_pair_through":2,"circular_three_through":3}[family])
+
+    def test_legacy_curriculum_unchanged(self):
+        self.assertEqual(lib.CURRICULA["v1"],("rectangular_pad","annular_pad","circular_blind_pocket"))
+        self.assertEqual(set(lib.CURRICULA["all"]),set(lib.V1_FAMILIES+lib.POCKET_FAMILIES))
+        self.assertFalse(set(lib.CURRICULA["v1"]) & set(lib.CURRICULA["pockets"]))
+
     def test_unknown_family(self):
         with self.assertRaises(ValueError):
             lib.render("mounting_plate_v1",{})
