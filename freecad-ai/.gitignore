@@ -1,0 +1,9 @@
+src/
+.train-venv/
+.mcp-venv/
+models/
+workspace/
+data/
+logs/
+knowledge/
+__pycache__/
