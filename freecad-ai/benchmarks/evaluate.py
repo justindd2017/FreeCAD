@@ -299,6 +299,15 @@ def self_test(directory):
             "negative_control_rejected":True}
 
 
+def candidate_failure(run, error):
+    """Bounded diagnostics for failed candidates; never include artifact payloads."""
+    stdout = "\n".join(line for line in run["stdout"].splitlines()
+                       if not line.startswith("FCSTD_BASE64:"))
+    return {"pass":False, "stage":"candidate", "error":str(error),
+            "exit_code":run["exit_code"], "timeout":run["timeout"],
+            "stderr_tail":run["stderr"][-4000:], "stdout_tail":stdout[-4000:]}
+
+
 def evaluate(response, directory):
     directory.mkdir()
     try:
@@ -313,8 +322,7 @@ def evaluate(response, directory):
         try:
             raw = artifact(run)
         except (ValueError,binascii.Error,zipfile.BadZipFile) as exc:
-            return {"pass":False,"stage":"candidate","error":str(exc),
-                    "exit_code":run["exit_code"],"timeout":run["timeout"]}
+            return candidate_failure(run, exc)
         try:
             return {"stage":"geometry",**validate_artifact(directory,raw)}
         except RuntimeError as exc:
