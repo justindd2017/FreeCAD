@@ -7,7 +7,13 @@ import hashlib
 import json
 import random
 
-FAMILIES = ("rectangular_pad", "annular_pad", "circular_blind_pocket")
+V1_FAMILIES = ("rectangular_pad", "annular_pad", "circular_blind_pocket")
+POCKET_FAMILIES = ("rectangular_offset_through", "rectangular_pair_through",
+                   "circular_three_through")
+FAMILIES = V1_FAMILIES + POCKET_FAMILIES
+RECTANGULAR_FAMILIES = ("rectangular_pad", "rectangular_offset_through",
+                        "rectangular_pair_through")
+CURRICULA = {"v1": V1_FAMILIES, "pockets": POCKET_FAMILIES, "all": FAMILIES}
 IMPORTS = "import FreeCAD as App\nimport Part\nimport Sketcher\n\n"
 
 
@@ -16,6 +22,25 @@ def sample(rng, family):
     if family == "rectangular_pad":
         return {"length":rng.randint(23, 95), "width":rng.randint(15, 65),
                 "height":h}
+    if family in ("rectangular_offset_through", "rectangular_pair_through"):
+        length, width = rng.randint(30, 100), rng.randint(20, 70)
+        hole = rng.randint(2, 4)
+        y = rng.randint(hole+3, width-hole-3)
+        if family == "rectangular_offset_through":
+            centers = [[rng.randint(hole+3, length-hole-3), y]]
+        else:
+            x = rng.randint(hole+3, length//3)
+            centers = [[x,y], [length-x,y]]
+        return {"length":length,"width":width,"height":h,
+                "hole_radius":hole,"centers":centers}
+    if family == "circular_three_through":
+        r = rng.randint(18, 45)
+        offset = rng.randint(6, r//3)
+        hole = rng.randint(2, 4)
+        return {"radius":r,"height":h,"hole_radius":hole,
+                "centers":[[offset,offset],[-offset,offset],[offset,-offset]]}
+    if family not in V1_FAMILIES:
+        raise ValueError("Unknown family")
     r = rng.randint(10, 40)
     inner = rng.randint(2, r-3)
     p = {"radius":r, "inner":inner, "height":h}
@@ -31,7 +56,7 @@ def render(family, p):
     lines = [IMPORTS.rstrip(), "", 'doc = App.newDocument("Design")',
              'body = doc.addObject("PartDesign::Body", "Body")',
              'profile = body.newObject("Sketcher::SketchObject", "Profile")']
-    if family == "rectangular_pad":
+    if family in RECTANGULAR_FAMILIES:
         lines += [
             f"length, width = {p['length']}, {p['width']}",
             "points = [(0, 0), (length, 0), (length, width), (0, width)]",
@@ -61,6 +86,19 @@ def render(family, p):
                   "doc.recompute()", 'pocket = body.newObject("PartDesign::Pocket", "Pocket")',
                   "pocket.Profile = cut", f"pocket.Length = {p['depth']}",
                   "doc.recompute()"]
+    elif family in POCKET_FAMILIES:
+        lines += ['cut = body.newObject("Sketcher::SketchObject", "CutProfile")',
+                  'cut.setExpression("Placement.Base.z", "Pad.Length")',
+                  f"centers = {p['centers']!r}",
+                  f"radius = {p['hole_radius']}",
+                  "for i, (x,y) in enumerate(centers):",
+                  "    cut.addGeometry(Part.Circle(App.Vector(x,y,0), App.Vector(0,0,1), radius), False)",
+                  '    cut.addConstraint(Sketcher.Constraint("DistanceX", i, 3, float(x)))',
+                  '    cut.addConstraint(Sketcher.Constraint("DistanceY", i, 3, float(y)))',
+                  '    cut.addConstraint(Sketcher.Constraint("Diameter", i, float(2*radius)))',
+                  "doc.recompute()", 'pocket = body.newObject("PartDesign::Pocket", "Pocket")',
+                  "pocket.Profile = cut", "pocket.Type = 1  # Through all",
+                  "doc.recompute()"]
     return "\n".join(lines)+"\n"
 
 
@@ -70,6 +108,18 @@ def instruction(family,p):
     elif family == "annular_pad":
         task = (f"Create an annular spacer with outer radius {p['radius']} mm, "
                 f"inner radius {p['inner']} mm and height {p['height']} mm.")
+    elif family in POCKET_FAMILIES:
+        if family in RECTANGULAR_FAMILIES:
+            task = (f"Make a rectangular {p['length']} by {p['width']} mm plate, "
+                    f"{p['height']} mm thick, with its lower left corner at (0,0). ")
+        else:
+            task = (f"Make a circular plate of radius {p['radius']} mm and height "
+                    f"{p['height']} mm, centered at the origin. ")
+        centers = ", ".join(f"({x},{y})" for x,y in p["centers"])
+        task += (f"Cut {len(p['centers'])} through hole(s), each diameter "
+                 f"{2*p['hole_radius']} mm, centered at {centers} in the XY plane. "
+                 "Use a separate constrained cutting sketch and through-all Pocket. "
+                 "The holes must remain through holes after a thickness edit.")
     else:
         task = (f"Create a circular pad of radius {p['radius']} mm and height "
                 f"{p['height']} mm with a concentric blind pocket of radius "
@@ -86,6 +136,12 @@ def repair_prompt(family,p):
                        'sketch.Support = [(body, "Face1")]',
         "circular_blind_pocket": 'pocket = body.newObject("PartDesign::Pocket", "Pocket")\n'
                                  'pocket.Profile = base_profile',
+        "rectangular_offset_through": 'pocket.Profile = profile\n'
+                                      'pocket.Length = 1',
+        "rectangular_pair_through": 'cut.addGeometry(Part.Circle(App.Vector(x,y,0), '
+                                    'App.Vector(0,0,1), diameter), False)',
+        "circular_three_through": 'cut.Placement.Base.z = 5\n'
+                                  'pocket.Length = 5',
     }[family]
     return ("Repair this incomplete or incorrect FreeCAD code pattern:\n"
             +wrong+"\n"+instruction(family,p))
@@ -107,15 +163,19 @@ def validate(doc,family,p):
     body=doc.getObject("Body")
     pad=doc.getObject("Pad")
     h=p["height"]
-    if family=="rectangular_pad":
+    if family in RECTANGULAR_FAMILIES:
         target=Part.makeBox(p["length"],p["width"],h)
     else:
         target=Part.makeCylinder(p["radius"],h)
         if family=="annular_pad":
             target=target.cut(Part.makeCylinder(p["inner"],h))
-        else:
+        elif family=="circular_blind_pocket":
             target=target.cut(Part.makeCylinder(p["inner"],p["depth"],
                                       App.Vector(0,0,h-p["depth"])))
+    if family in POCKET_FAMILIES:
+        for x,y in p["centers"]:
+            target=target.cut(Part.makeCylinder(p["hole_radius"],h,App.Vector(x,y,0)))
+    has_pocket = family=="circular_blind_pocket" or family in POCKET_FAMILIES
     shape=body.Shape
     if shape.isNull():
         raise ValueError("Empty body")
@@ -124,13 +184,17 @@ def validate(doc,family,p):
     checks={
         "valid":bool(shape.isValid()) and len(shape.Solids)==1,
         "native_features":pad.TypeId=="PartDesign::Pad" and
-            body.Tip.TypeId==("PartDesign::Pocket" if family=="circular_blind_pocket" else "PartDesign::Pad"),
-        "fully_constrained":len(sketches)==(2 if family=="circular_blind_pocket" else 1)
+            body.Tip.TypeId==("PartDesign::Pocket" if has_pocket else "PartDesign::Pad"),
+        "fully_constrained":len(sketches)==(2 if has_pocket else 1)
                             and all(o.FullyConstrained for o in sketches),
         "volume":math.isclose(shape.Volume,target.Volume,rel_tol=1e-7,abs_tol=1e-5),
         "geometry":difference<0.001,
         "recompute":not any(str(state) in ("Invalid","Error") for o in doc.Objects for state in o.State),
     }
+    if family in POCKET_FAMILIES:
+        cut=doc.getObject("CutProfile")
+        checks["hole_contours"]=cut.GeometryCount==len(p["centers"])
+        checks["through_all"]=str(body.Tip.Type).lower().replace(" ","")=="throughall"
     if not all(checks.values()):
         raise ValueError(str(checks))
     return {"checks":checks,"volume_mm3":shape.Volume,"difference_mm3":difference}
@@ -147,6 +211,7 @@ def main():
     import native_training as lib
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count",type=int,default=300)
+    parser.add_argument("--curriculum",choices=tuple(lib.CURRICULA),default="v1")
     parser.add_argument("--seed",type=int,default=2026)
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--save-models",action="store_true")
@@ -159,11 +224,12 @@ def main():
         (out/"models").mkdir()
     import FreeCAD as App
     rng=random.Random(args.seed)
+    families=lib.CURRICULA[args.curriculum]
     seen=set()
     counts={"train":0,"eval":0,"failed":0,"designs":0}
     with (out/"train.jsonl").open("w") as train, (out/"eval.jsonl").open("w") as ev, (out/"failures.jsonl").open("w") as fail:
         for i in range(args.count):
-            family=lib.FAMILIES[i%len(lib.FAMILIES)]
+            family=families[i%len(families)]
             for attempt in range(1000):
                 p=lib.sample(rng,family)
                 key=lib.key_for(family,p)
