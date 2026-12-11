@@ -61,6 +61,26 @@ class ArchiveTests(unittest.TestCase):
             ev.artifact({"exit_code":1,"timeout":False,"stdout":""})
 
 
+class CandidateDiagnosticTests(unittest.TestCase):
+    def test_bounded_diagnostics_without_artifact(self):
+        run = {"exit_code":1,"timeout":False,
+               "stdout":"FCSTD_BASE64:secret-payload\n" + "x"*5000,
+               "stderr":"y"*5000 + "NameError"}
+        result = ev.candidate_failure(run, ValueError("failed"))
+        self.assertFalse(result["pass"])
+        self.assertEqual(result["exit_code"],1)
+        self.assertEqual(len(result["stderr_tail"]),4000)
+        self.assertTrue(result["stderr_tail"].endswith("NameError"))
+        self.assertEqual(len(result["stdout_tail"]),4000)
+        self.assertNotIn("secret-payload",result["stdout_tail"])
+
+    def test_short_artifact_is_removed(self):
+        result = ev.candidate_failure(
+            {"exit_code":1,"timeout":False,"stdout":"FCSTD_BASE64:abc\nhello",
+             "stderr":""}, ValueError("failed"))
+        self.assertEqual(result["stdout_tail"],"hello")
+
+
 class ReportTests(unittest.TestCase):
     def result(self, passed, code):
         return {"exit_code":code,"timeout":False,"stdout":"FreeCAD log\n"+json.dumps(
