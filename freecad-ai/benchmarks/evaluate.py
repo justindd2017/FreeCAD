@@ -169,14 +169,14 @@ def artifact(run):
     return check_model_bytes(base64.b64decode(lines[0], validate=True))
 
 
-def read_report(run):
+def read_report(run, task_id="mounting_plate_v1"):
     decoder = json.JSONDecoder()
     for match in re.finditer(r"(?m)^\{", run["stdout"]):
         try:
             value,_ = decoder.raw_decode(run["stdout"][match.start():])
         except ValueError:
             continue
-        if (isinstance(value,dict) and value.get("task")=="mounting_plate_v1"
+        if (isinstance(value,dict) and value.get("task")==task_id
                 and isinstance(value.get("checks"),dict)
                 and type(value.get("pass")) is bool):
             if run["timeout"] or run["exit_code"] not in (0,1):
@@ -308,7 +308,7 @@ def candidate_failure(run, error):
             "stderr_tail":run["stderr"][-4000:], "stdout_tail":stdout[-4000:]}
 
 
-def evaluate(response, directory):
+def evaluate(response, directory, validator=validate_artifact):
     directory.mkdir()
     try:
         # Parse only; never import candidate.py in the controller.
@@ -324,7 +324,7 @@ def evaluate(response, directory):
         except (ValueError,binascii.Error,zipfile.BadZipFile) as exc:
             return candidate_failure(run, exc)
         try:
-            return {"stage":"geometry",**validate_artifact(directory,raw)}
+            return {"stage":"geometry",**validator(directory,raw)}
         except RuntimeError as exc:
             return {"pass":None,"stage":"validator_error","error":str(exc)}
     except (SyntaxError,UnicodeError,ValueError) as exc:
